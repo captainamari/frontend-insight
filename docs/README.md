@@ -1,5 +1,14 @@
 # Frontend Insight 文档索引
 
+## v2.0 重构规划（Python + PostgreSQL/TimescaleDB + Vue 3）
+
+- [v2.0 全面审计与重构方案（Python 后端版）](reviews/v2-audit-and-refactor-plan.md)：基于 `refactor` @ `aad88a6` 的全栈缺陷审计、功能实用性优先级矩阵、Python 后端技术栈选型与 2 容器部署改造方案。
+- [v2.0 详细开发与验收计划（P0–P5）](planning/v2-development-plan.md)：冻结事件契约 v4、14 表 TimescaleDB 模型、权限矩阵、6 周分阶段实施清单、真机灰度门禁与 AI 接力提示词。
+
+---
+
+## v1.8 基线文档索引
+
 本索引按 `agent/v1-8-r8-cleanup-acceptance` 的 v1.8/R8 内容组织，核对基线 `641e106252e7053ea9a306fddcbc1c80ad66592e`（2026-10-09）。该分支已包含质量刷新修复；是否完成修复后手工复验、业务批准与最终发布，以 [R8 results](progress/v1.8-r8-results.md) 为准。本文不改变历史验收记录，也不表示这些改动已合入默认分支。
 
 ## 面向使用者与维护者
