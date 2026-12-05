@@ -40,7 +40,7 @@
 | **后端框架与库** | `FastAPI`、`Pydantic v2`、`pydantic-settings`、`orjson`、`uvicorn[standard]` | `uvloop` + `httptools`，起步 `--workers 1` + `--proxy-headers` |
 | **数据库访问** | `SQLAlchemy 2.0 (async)` + `psycopg[binary,pool]` + `Alembic` | 元数据用 ORM，高频批写用 `psycopg` 原生异步 `COPY`，分析查询用参数化 SQL / 连续聚合 |
 | **认证与源码定位** | `PyJWT`、`pwdlib[argon2]`、`symbolic`（Sentry Rust wheel）、`cachetools` | `symbolic` + 进程内 LRU 缓存 + `asyncio.to_thread()` |
-| **后端与接口测试** | `pytest` + `pytest-asyncio` + `httpx`（白盒单测与进程内异步 DB 集成）+ **`xat`**（`captainamari/xat >= 0.7.0`，黑盒 HTTP 业务回归与容器发布冒烟） | `pytest` 直连真实 TimescaleDB 事务回滚，2 秒反馈；`xat` 对真实启动的 2 容器栈跑契约负向、`wait_until` 异步收敛与 `--tag smoke` 发布冒烟（仅列于 `dev` 依赖组，绝不打入生产镜像） |
+| **后端与接口测试** | `pytest` + `pytest-asyncio` + `httpx`（白盒单测与进程内异步 DB 集成）+ **`xat`**（`captainamari/xat >= 0.7.1`，黑盒 HTTP 业务回归与容器发布冒烟） | `pytest` 直连真实 TimescaleDB 事务回滚，2 秒反馈；`xat` 对真实启动的 2 容器栈跑契约负向、`wait_until` 异步收敛与 `--tag smoke` 发布冒烟（仅列于 `dev` 依赖组，绝不打入生产镜像） |
 | **前端** | Node 22 LTS、`pnpm 10`、TS 5.8、`Vue 3.5`、`Vite 6`、`Vue Router 4`、`Pinia`、`@tanstack/vue-query`、`Element Plus`、`Tailwind CSS v4`、`ECharts` | 全站 100% 统一 Element Plus + Tailwind + 封装 `<AppChart>`；`openapi-typescript` + `openapi-fetch` |
 | **SDK** | TS 5.8 + `tsup`、`web-vitals` | 仅 2 入口：`@frontend-insight/sdk`（≤18 KiB gzip）与 `@frontend-insight/sdk/diagnostics` |
 | **部署与 CI** | 3 阶段 `Dockerfile`、2 容器 `docker-compose.yml`、可选 `Caddy`、2 个 GitHub Actions（`ci.yml` + `release.yml`）、1 份 `playwright.config.ts` | CI 预构建推送 GHCR 并执行 `xatrun --tag smoke`；Playwright 必须覆盖 **Chromium + Firefox + WebKit** |
@@ -138,20 +138,20 @@ flowchart TD
     P --> S["/projects/:id/settings 设置（接入指南与测试 / 模块与页面管理 / 成员权限 / SourceMap 与令牌 / 告警 Webhook）"]
 ```
 
-### 2.5 三层测试体系与 `captainamari/xat`（`v0.7.0`）接入配置
+### 2.5 三层测试体系与 `captainamari/xat`（`v0.7.1`）接入配置
 
 #### 三层分工（各司其职，避免错配）
 1. **白盒单测与进程内异步 DB 集成（`apps/server/tests/`）→ `pytest` + `pytest-asyncio` + `httpx`**
    - 负责：堆栈解析、错误指纹、Pydantic 契约边界、SQLAlchemy/TimescaleDB 聚合 SQL、`EventBatchWriter` 批写与背压、`symbolic` 缓存、时间/故障 mock。通过 `scope="session"` 迁移 + `scope="function"` 自动 `ROLLBACK` 事务隔离，2 秒反馈。
-2. **黑盒 HTTP 业务回归与发布冒烟（`tests/api_regression/`）→ `xat`（公开仓库 `captainamari/xat` @ `v0.7.0`）**
+2. **黑盒 HTTP 业务回归与发布冒烟（`tests/api_regression/`）→ `xat`（公开仓库 `captainamari/xat` @ `v0.7.1`）**
    - 负责：对着真实启动的 **2 容器 Compose 栈（`app` + `postgres`）** 跑业务接口契约负向（`JsonTemplateProvider` + `OMIT` + `strict=False`）、异步批写入库收敛观察（`wait_until`）、脱敏 HTTP 现场（`--redact-http` + JSON v2 报告）以及容器发布冒烟（`--tag smoke -c 4 --junit-xml`），彻底替代旧仓库 15 个散装冒烟/集成脚本。
    - **依赖隔离**：`xat` 仅放在 `pyproject.toml` 的 `[dependency-groups] dev` 组中；生产 Dockerfile 执行 `uv sync --frozen --no-dev`，**生产镜像绝不包含 `xat` 或 `pytest`**。
 3. **浏览器采集与核心 UI 回归（`e2e/`）→ `Playwright`**
    - 负责：Chromium / Firefox / WebKit 三浏览器下的真实 SDK 采集与核心界面交互闭环。
 
-#### `xat` 零密钥依赖配置（`captainamari/xat` 已公开并打 `v0.7.0` Tag）
+#### `xat` 零密钥依赖配置（`captainamari/xat` 已公开并打 `v0.7.1` Tag）
 
-在 `apps/server/pyproject.toml` 中直接锁定 `v0.7.0` Tag，本机与 GitHub Actions（`ci.yml` / `release.yml`）均直接 `uv sync --frozen` 零密钥安装：
+在 `apps/server/pyproject.toml` 中直接锁定 `v0.7.1` Tag，本机与 GitHub Actions（`ci.yml` / `release.yml`）均直接 `uv sync --frozen` 零密钥安装：
 
 ```toml
 [dependency-groups]
@@ -165,7 +165,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
+xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.1" }
 ```
 
 - 常用执行命令：
@@ -195,8 +195,8 @@ xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
 
 #### 实施清单
 - **工程与部署底座**
-  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest` + `xat@v0.7.0` dev 依赖）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`、`tests/api_regression`。
-  - [ ] 验证 `uv sync --frozen` 零密钥拉通公开仓库 `captainamari/xat@v0.7.0`，且生产镜像 `uv sync --frozen --no-dev` 不包含 `pytest`/`xat`。
+  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest` + `xat@v0.7.1` dev 依赖）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`、`tests/api_regression`。
+  - [ ] 验证 `uv sync --frozen` 零密钥拉通公开仓库 `captainamari/xat@v0.7.1`，且生产镜像 `uv sync --frozen --no-dev` 不包含 `pytest`/`xat`。
   - [ ] 编写 `deploy/docker-compose.dev.yml`（仅起 1 个 `timescaledb` 容器）与 `deploy/Dockerfile`（3 阶段构建：`node:22-slim` → `uv:python3.12-bookworm-slim` → `python:3.12-slim`）+ `deploy/docker-compose.yml`（`app` + `postgres` 2 容器）+ `deploy/Caddyfile.example`。
   - [ ] 实现容器入口脚本：用 PostgreSQL Session Advisory Lock 串行执行 `alembic upgrade head`，完成后 `exec uvicorn`。
   - [ ] 建立 `.github/workflows/ci.yml`（触发于 `pull_request` 和 `push` 到 `main`/`v2-*`，启用 `uv`、`pnpm`、Playwright 缓存，串联 `pytest`、`xatrun`、Playwright）。
@@ -401,7 +401,7 @@ xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
 > 2. **严格遵守技术栈冻结**：
 >    - 后端：Python 3.12 + `uv` + FastAPI + Pydantic v2 + SQLAlchemy 2.0 (async) + `psycopg[binary,pool]` + Alembic + PostgreSQL 17 / TimescaleDB（单库，单进程 `uvicorn --workers 1` 起步）；
 >    - 前端：Node 22 LTS + `pnpm 10` + Vue 3.5 + Vite 6 + Vue Router 4 + Pinia + `@tanstack/vue-query` + Element Plus（全站统一）+ Tailwind CSS v4 + ECharts + `openapi-typescript`/`openapi-fetch`；
->    - 三层测试：`pytest`（白盒与真 TimescaleDB 异步事务回滚集成）+ 公开库 `captainamari/xat`（锁定 tag `v0.7.0`，放入 `[dependency-groups] dev` 做黑盒 HTTP 回归与 `--tag smoke` 冒烟，严禁打进生产镜像）+ Playwright（1 份配置覆盖 Chromium/Firefox/WebKit）；
+>    - 三层测试：`pytest`（白盒与真 TimescaleDB 异步事务回滚集成）+ 公开库 `captainamari/xat`（锁定 tag `v0.7.1`，放入 `[dependency-groups] dev` 做黑盒 HTTP 回归与 `--tag smoke` 冒烟，严禁打进生产镜像）+ Playwright（1 份配置覆盖 Chromium/Firefox/WebKit）；
 >    - 部署：3 阶段 `deploy/Dockerfile`（`node:22-slim` → `uv:python3.12-bookworm-slim` → `python:3.12-slim`，严禁 Alpine）+ 2 容器 `deploy/docker-compose.yml`（`app` + `timescaledb`）+ 单容器 `deploy/docker-compose.dev.yml` + 1 份 `.github/workflows/ci.yml`。
 > 3. **严守范围与红线**：严格遵守计划文档 §0.2 非目标清单（严禁引入 Kafka/ClickHouse/MySQL/Redis/Celery/公式 AST/四维评分引擎/手写前端 DTO/裸 HTML `<table>`/`min-width: 1080px`），**不要提前实现 P1–P5 的业务功能**；单个 `.py`/`.ts`/`.vue` 文件严格 ≤ 400 行。
 > 4. **交付要求**：按 `docs/planning/v2-development-plan.md` 的 P0 实施清单逐项完成编码、迁移、自动化测试与 CI；本地实跑全部可运行检查并记录真实结果（不虚构未执行的测试）；提交并推送到 `origin/v2/p0-foundation`（不自动合并），最后输出最短人工验收步骤供我确认。

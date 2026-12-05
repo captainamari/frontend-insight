@@ -175,7 +175,7 @@ flowchart LR
    - 工具链：**`uv`**（包管理与 `uv.lock`）+ **`ruff`**（lint + format）+ **`mypy`/`pyright`**。
    - **三层测试金字塔**：
      - 白盒单测与进程内异步 DB 集成：**`pytest` + `pytest-asyncio` + `httpx`**（支持 `async/await`、参数化矩阵、事务自动回滚，2 秒反馈）；
-     - 黑盒 HTTP 业务回归与容器发布冒烟：**`xat`**（自研 `captainamari/xat >= 0.7.0`，方法级子进程隔离、超时强杀、`JsonTemplateProvider + OMIT` 契约负向、`wait_until` 异步收敛轮询、`--redact-http` 脱敏失败现场、`--tag smoke` + JUnit XML），彻底替代旧仓库 15 个散装集成/冒烟脚本；
+     - 黑盒 HTTP 业务回归与容器发布冒烟：**`xat`**（自研 `captainamari/xat >= 0.7.1`，方法级子进程隔离、超时强杀、`JsonTemplateProvider + OMIT` 契约负向、`wait_until` 异步收敛轮询、`--redact-http` 脱敏失败现场、`--tag smoke` + JUnit XML），彻底替代旧仓库 15 个散装集成/冒烟脚本；
      - 浏览器端采集与核心 UI 闭环：**`Playwright`**（Chromium + Firefox + WebKit 三浏览器）。
    - Web 与契约：**`FastAPI`** + **`Pydantic v2`** + **`pydantic-settings`** + **`orjson`** + **`uvicorn[standard]`**（内置 `uvloop` + `httptools`，起步 **`--workers 1`**，零多进程锁冲突，无需 Redis/Celery）。
    - 数据访问：**`SQLAlchemy 2.0 (async)`** + **`psycopg[binary,pool]`**（v3 原生异步 + `COPY`）+ **`Alembic`**。
@@ -252,10 +252,10 @@ frontend-insight/
 | 处置分类 | 具体模块与现有文件 | 说明 |
 | --- | --- | --- |
 | **直接提炼复用（前端/SDK/算法思想）** | • 安全词法高亮渲染器（零 `v-html`）：[diagnostic-code.ts](../../apps/web/src/diagnostic-code.ts)、[DiagnosticCodeBlock.vue](../../apps/web/src/components/DiagnosticCodeBlock.vue)<br>• 多浏览器堆栈解析规则（转写为 Python）：[error-stack.ts](../../packages/server-core/src/error-stack.ts)<br>• 错误指纹归一化算法（转写为 Python）：[consumer/index.ts](../../apps/consumer/src/index.ts#L64-L103)<br>• 页面可见时长分段与路由归一化状态机：[tracker.ts](../../packages/web-tracker/src/tracker.ts)<br>• Refresh Token 旋转与权限隔离设计：[auth.ts](../../packages/server-core/src/auth.ts) | 过去 4 个月最值钱的业务语义沉淀，清洗后迁入 v2.0。 |
-| **用 Python + 新架构重写** | • Ingestion 批写与查询聚合（Python FastAPI + `psycopg COPY` + TimescaleDB 连续聚合）<br>• SourceMap 解析与批量上传（`symbolic` Rust wheel + LRU 缓存 + multipart 直传）<br>• 黑盒接口回归与冒烟（统一迁至 **`xat`** `v0.7.0`，替代旧 `m5/m6/m8-http-smoke.mjs` 与 12 个 `*-integration.ts`）<br>• Web SDK（合并为 `core` + `diagnostics`，修复 Firefox/HTTP/storage 缺陷）<br>• Vue 管理端（Vue Query + Tailwind + 统一 Element Plus/ECharts，按 ≤400 行拆分） | 旧实现债台高筑且语言不匹配，重写比修补更干净、更快。 |
+| **用 Python + 新架构重写** | • Ingestion 批写与查询聚合（Python FastAPI + `psycopg COPY` + TimescaleDB 连续聚合）<br>• SourceMap 解析与批量上传（`symbolic` Rust wheel + LRU 缓存 + multipart 直传）<br>• 黑盒接口回归与冒烟（统一迁至 **`xat`** `v0.7.1`，替代旧 `m5/m6/m8-http-smoke.mjs` 与 12 个 `*-integration.ts`）<br>• Web SDK（合并为 `core` + `diagnostics`，修复 Firefox/HTTP/storage 缺陷）<br>• Vue 管理端（Vue Query + Tailwind + 统一 Element Plus/ECharts，按 ≤400 行拆分） | 旧实现债台高筑且语言不匹配，重写比修补更干净、更快。 |
 | **果断废弃删除** | • 公式 AST 引擎、指标版本库、血缘 DAG、四维评分向导（`formula.ts`, `metric-library.ts`, `score-*.ts`, `MetricsView.vue`, `MetricLibraryPanel.vue`, `ScoreManagementPanel.vue`）<br>• 48h 重复操作双通道与 Kafka 事务（`repeated-*.ts`, `object-reference*.ts`, `apps/consumer`）<br>• 组织目录 k=5 与 C07-A 声明（`organization-*.ts`, `usage-source.ts`）<br>• 异常访问规则、探针策略、远程诊断策略轮询（`policy.ts`, `DiagnosticSettings` 策略部分）<br>• 29 个历史 CI、16 份阶段 Playwright 配置、M0–M8 历史脚本与 130 篇冗余文档 | 一次性卸掉 ~6.5 万行最大历史包袱。 |
 
 ### 4.3 详细分阶段开发与验收计划
 
-完整的 **P0–P5 六阶段逐项任务清单、冻结数据模型（14 张表）、事件契约 v4、API 与权限矩阵、公开 `xat`（`v0.7.0`）三层测试接入配置、性能硬红线、人工验收步骤、Stop 条件以及 AI 接力开发提示词**，请直接查阅配套文档：
+完整的 **P0–P5 六阶段逐项任务清单、冻结数据模型（14 张表）、事件契约 v4、API 与权限矩阵、公开 `xat`（`v0.7.1`）三层测试接入配置、性能硬红线、人工验收步骤、Stop 条件以及 AI 接力开发提示词**，请直接查阅配套文档：
 - 详细逐批开发与验收计划：[v2-development-plan.md](../planning/v2-development-plan.md)
