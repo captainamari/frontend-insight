@@ -138,74 +138,39 @@ flowchart TD
     P --> S["/projects/:id/settings 设置（接入指南与测试 / 模块与页面管理 / 成员权限 / SourceMap 与令牌 / 告警 Webhook）"]
 ```
 
-### 2.5 三层测试体系与私有库 `captainamari/xat` 接入指南
+### 2.5 三层测试体系与 `captainamari/xat`（`v0.7.0`）接入配置
 
 #### 三层分工（各司其职，避免错配）
 1. **白盒单测与进程内异步 DB 集成（`apps/server/tests/`）→ `pytest` + `pytest-asyncio` + `httpx`**
    - 负责：堆栈解析、错误指纹、Pydantic 契约边界、SQLAlchemy/TimescaleDB 聚合 SQL、`EventBatchWriter` 批写与背压、`symbolic` 缓存、时间/故障 mock。通过 `scope="session"` 迁移 + `scope="function"` 自动 `ROLLBACK` 事务隔离，2 秒反馈。
-2. **黑盒 HTTP 业务回归与发布冒烟（`tests/api_regression/`）→ `xat`（`captainamari/xat >= 0.7.0`）**
+2. **黑盒 HTTP 业务回归与发布冒烟（`tests/api_regression/`）→ `xat`（公开仓库 `captainamari/xat` @ `v0.7.0`）**
    - 负责：对着真实启动的 **2 容器 Compose 栈（`app` + `postgres`）** 跑业务接口契约负向（`JsonTemplateProvider` + `OMIT` + `strict=False`）、异步批写入库收敛观察（`wait_until`）、脱敏 HTTP 现场（`--redact-http` + JSON v2 报告）以及容器发布冒烟（`--tag smoke -c 4 --junit-xml`），彻底替代旧仓库 15 个散装冒烟/集成脚本。
-   - **安全隔离**：`xat` 仅放在 `pyproject.toml` 的 `[dependency-groups] dev` 组中；生产 Dockerfile 执行 `uv sync --frozen --no-dev`，**生产镜像绝不包含 `xat` 或私有拉取密钥**。
+   - **依赖隔离**：`xat` 仅放在 `pyproject.toml` 的 `[dependency-groups] dev` 组中；生产 Dockerfile 执行 `uv sync --frozen --no-dev`，**生产镜像绝不包含 `xat` 或 `pytest`**。
 3. **浏览器采集与核心 UI 回归（`e2e/`）→ `Playwright`**
    - 负责：Chromium / Firefox / WebKit 三浏览器下的真实 SDK 采集与核心界面交互闭环。
 
-#### 在 GitHub 同账号/组织下接入私有仓库 `captainamari/xat`
+#### `xat` 零密钥依赖配置（`captainamari/xat` 已公开并打 `v0.7.0` Tag）
 
-> [!NOTE]
-> **先说明一个平台限制**：GitHub Packages 目前**不支持原生 Python (PyPI) 仓库**（仅支持 npm/Docker/Maven/NuGet/RubyGems）。因此在 GitHub 上拉取私有 `captainamari/xat`，推荐 **方案 A（SSH Deploy Key + `uv` Git 依赖）**，若未来想给多个项目分发纯 `.whl` 则选 **方案 B**。
+在 `apps/server/pyproject.toml` 中直接锁定 `v0.7.0` Tag，本机与 GitHub Actions（`ci.yml` / `release.yml`）均直接 `uv sync --frozen` 零密钥安装：
 
-##### 方案 A（推荐，零维护、永不过期）：SSH Deploy Key + `uv` Git 依赖
+```toml
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.25",
+  "httpx>=0.28",
+  "ruff>=0.9",
+  "pyright>=1.1",
+  "xat",
+]
 
-1. **生成专用只读密钥对**（本地临时生成，勿提交到 Git）：
-   ```bash
-   ssh-keygen -t ed25519 -C "frontend-insight-ci-read-xat" -f xat_deploy_key -N ""
-   ```
-2. **在 `captainamari/xat` 添加只读 Deploy Key**：
-   - 打开 `captainamari/xat` → **Settings → Deploy keys → Add deploy key**；
-   - Title 填 `frontend-insight-ci-readonly`，Key 粘贴 `xat_deploy_key.pub` 全文；
-   - **不要勾选** `Allow write access`（最小只读权限）。
-3. **在 `captainamari/frontend-insight` 写入 Actions Secret**：
-   - 打开 `captainamari/frontend-insight` → **Settings → Secrets and variables → Actions → New repository secret**；
-   - Name 填 `XAT_DEPLOY_KEY`，Secret 粘贴私钥 `xat_deploy_key` 全文；随后删除本地临时私钥文件。
-4. **在 `apps/server/pyproject.toml` 中固定版本 Tag（推荐先在 `xat` 打 `v0.7.0` Tag）**：
-   ```toml
-   [dependency-groups]
-   dev = [
-     "pytest>=8.3",
-     "pytest-asyncio>=0.25",
-     "httpx>=0.28",
-     "ruff>=0.9",
-     "pyright>=1.1",
-     "xat",
-   ]
+[tool.uv.sources]
+xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
+```
 
-   [tool.uv.sources]
-   xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
-   ```
-   > 本地开发时你的 Git 凭据已登录 GitHub，`uv sync` 直接通过 HTTPS 即可拉通；CI 通过下方的 `insteadOf` 自动重定向到 SSH Deploy Key，本地与 CI 无需写两套配置。
-5. **在 `.github/workflows/ci.yml` 与 `release.yml` 的测试 Job 中注入密钥**：
-   ```yaml
-   - name: Configure SSH Deploy Key for private xat
-     uses: webfactory/ssh-agent@v0.9.0
-     with:
-       ssh-private-key: ${{ secrets.XAT_DEPLOY_KEY }}
-
-   - name: Rewrite xat HTTPS URL to SSH for uv
-     run: |
-       git config --global \
-         url."ssh://git@github.com/captainamari/xat.git".insteadOf \
-         "https://github.com/captainamari/xat.git"
-
-   - name: Install backend & xat dev dependencies
-     working-directory: apps/server
-     run: uv sync --frozen
-   ```
-   *(替代备选 — **Fine-grained PAT**：若运行环境防火墙封锁 SSH 22 端口，可在 GitHub **Developer settings → Fine-grained tokens** 建一个**仅授权 `captainamari/xat` 的 `Contents: Read-only`** 令牌存入 `XAT_READ_TOKEN`，CI 中改用 `git config --global url."https://x-access-token:${{ secrets.XAT_READ_TOKEN }}@github.com/captainamari/xat.git".insteadOf "https://github.com/captainamari/xat.git"`；缺点是 Fine-grained PAT 最长 1 年过期需定期轮换，而 Deploy Key 永不过期。)*
-
-##### 方案 B（多项目复用时升级）：私有 Wheel 分发 / 私有 PyPI 源
-
-- **零额外服务器的轻量 Wheel 分发（GitHub Release）**：在 `captainamari/xat` 打 tag 时由 Actions 执行 `uv build` 将 `xat-0.7.0-py3-none-any.whl` 上传为 Release 附件；下游 CI 用只读 `XAT_READ_TOKEN` 执行 `gh release download v0.7.0 -R captainamari/xat -p '*.whl'` 后 `uv pip install xat-*.whl`，免除 Git clone。
-- **公司内网私有 PyPI 源**：若内网已有 Nexus / Gitea / GitLab Package Registry 或独立 `pypiserver` 容器，发布 wheel 后在 `apps/server/pyproject.toml` 增加 `[[tool.uv.index]]` 指向私有 Simple Index 即可完全按标准版本号 `xat>=0.7.0` 安装。
+- 常用执行命令：
+  - PR / 发布冒烟：`uv run xatrun tests/api_regression --tag smoke -c 4 --redact-http --junit-xml smoke.xml`
+  - 全量黑盒回归：`uv run xatrun tests/api_regression -c 4 --redact-http --json-report report.json --junit-xml report.xml`
 
 ---
 
@@ -226,15 +191,15 @@ flowchart TD
 
 ### P0 — 工程底座、单库基线、认证权限与 CI 闭环（第 1 周）
 
-**分支**：`v2/p0-foundation`（从干净结构起步，保留 `refactor` 分支只读参考）
+**分支**：`v2/p0-foundation`（从 `origin/docs/v2-python-refactor-plan` 创建，保留 `docs/reviews/v2-audit-and-refactor-plan.md` 与 `docs/planning/v2-development-plan.md`，清理旧 v1.8 源码与 29 个旧 workflow；旧 `origin/refactor` 分支保持原样只读存档）
 
 #### 实施清单
 - **工程与部署底座**
-  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest` + `xat` dev 依赖）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`、`tests/api_regression`。
-  - [ ] 完成 `captainamari/xat` 的 `v0.7.0` Tag 与 GitHub 只读 Deploy Key（`XAT_DEPLOY_KEY`）配置，验证本地与 CI `uv sync --frozen` 拉取正常且生产镜像 `--no-dev` 不含 `xat`。
+  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest` + `xat@v0.7.0` dev 依赖）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`、`tests/api_regression`。
+  - [ ] 验证 `uv sync --frozen` 零密钥拉通公开仓库 `captainamari/xat@v0.7.0`，且生产镜像 `uv sync --frozen --no-dev` 不包含 `pytest`/`xat`。
   - [ ] 编写 `deploy/docker-compose.dev.yml`（仅起 1 个 `timescaledb` 容器）与 `deploy/Dockerfile`（3 阶段构建：`node:22-slim` → `uv:python3.12-bookworm-slim` → `python:3.12-slim`）+ `deploy/docker-compose.yml`（`app` + `postgres` 2 容器）+ `deploy/Caddyfile.example`。
   - [ ] 实现容器入口脚本：用 PostgreSQL Session Advisory Lock 串行执行 `alembic upgrade head`，完成后 `exec uvicorn`。
-  - [ ] 建立 `.github/workflows/ci.yml`（触发于 `pull_request` 和 `push` 到 `main`，启用 `uv`、`pnpm`、Playwright 缓存，串联 `pytest`、`xatrun`、Playwright）。
+  - [ ] 建立 `.github/workflows/ci.yml`（触发于 `pull_request` 和 `push` 到 `main`/`v2-*`，启用 `uv`、`pnpm`、Playwright 缓存，串联 `pytest`、`xatrun`、Playwright）。
 - **数据库与后端核心**
   - [ ] 用 SQLAlchemy 2.0 + Alembic 创建初始迁移：14 张核心表 + `events` / `error_diagnostics` Hypertable + 压缩与 TTL 策略 + `metrics_hourly` / `metrics_daily` 连续聚合骨架。
   - [ ] 实现 Auth 模块：`POST /api/v1/auth/login`、`refresh`（HttpOnly Cookie 旋转 + `family_id` 重用吊销）、`logout`、`GET /api/v1/auth/me`、CLI `python -m insight.cli create-admin`（空库初始化首个管理员）+ 管理员创建/禁用/重置用户接口。
@@ -426,8 +391,17 @@ flowchart TD
    - 性能/资源实测数据（适用阶段）；
    - 最短人工复验步骤与遗留问题。
 
-### 5.2 可直接复用的下一阶段启动提示词模板
+### 5.2 可直接复用的 P0（及后续阶段）启动提示词模板
 
-每开始一个新阶段（以 P0 为例，后续替换为 P1–P5），可直接复制以下说明作为任务指令：
+新开对话启动 **P0** 时，可直接复制以下提示词（后续 P1–P5 只需将阶段号、分支名与前置分支替换为对应阶段）：
 
-> 请基于 `docs/planning/v2-development-plan.md` 和 `docs/reviews/v2-audit-and-refactor-plan.md` 实施 **Frontend Insight v2.0 的 P0 阶段**。先核对当前目标分支最新提交，创建分支 `v2/p0-foundation`。严格遵守技术栈冻结（Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2.0 async + psycopg3 + Alembic + PostgreSQL 17/TimescaleDB + Vue 3 + Vue Query + Element Plus + Tailwind + ECharts；测试分层为 `pytest` 白盒/异步集成 + `xat` 黑盒 HTTP 回归与冒烟 + Playwright 三浏览器 E2E）与非目标清单（严禁引入 Kafka、ClickHouse、MySQL、公式 AST、四维评分引擎或任何非本阶段范围功能）。按 P0 实施清单逐项完成代码、迁移、自动化测试与 Docker/CI 骨架，确保单文件 ≤ 400 行、全部自动化门禁通过，并输出最短手工验收步骤供我确认后再合并。
+> 请实施 **Frontend Insight v2.0 的 P0 阶段**（工程底座、单库基线、认证权限与 CI 闭环）。
+>
+> 1. **起点与分支**：先执行 `git fetch origin`，以远端 `origin/docs/v2-python-refactor-plan` 为起点阅读 `docs/planning/v2-development-plan.md` 与 `docs/reviews/v2-audit-and-refactor-plan.md`，然后创建新分支 `v2/p0-foundation`。在 `v2/p0-foundation` 中仅保留这两份 v2.0 规划文档，清理旧 v1.8 源码、旧脚本和 29 个历史 workflow（**绝不修改 `origin/refactor`**，保留它作为只读算法存档参考）。
+> 2. **严格遵守技术栈冻结**：
+>    - 后端：Python 3.12 + `uv` + FastAPI + Pydantic v2 + SQLAlchemy 2.0 (async) + `psycopg[binary,pool]` + Alembic + PostgreSQL 17 / TimescaleDB（单库，单进程 `uvicorn --workers 1` 起步）；
+>    - 前端：Node 22 LTS + `pnpm 10` + Vue 3.5 + Vite 6 + Vue Router 4 + Pinia + `@tanstack/vue-query` + Element Plus（全站统一）+ Tailwind CSS v4 + ECharts + `openapi-typescript`/`openapi-fetch`；
+>    - 三层测试：`pytest`（白盒与真 TimescaleDB 异步事务回滚集成）+ 公开库 `captainamari/xat`（锁定 tag `v0.7.0`，放入 `[dependency-groups] dev` 做黑盒 HTTP 回归与 `--tag smoke` 冒烟，严禁打进生产镜像）+ Playwright（1 份配置覆盖 Chromium/Firefox/WebKit）；
+>    - 部署：3 阶段 `deploy/Dockerfile`（`node:22-slim` → `uv:python3.12-bookworm-slim` → `python:3.12-slim`，严禁 Alpine）+ 2 容器 `deploy/docker-compose.yml`（`app` + `timescaledb`）+ 单容器 `deploy/docker-compose.dev.yml` + 1 份 `.github/workflows/ci.yml`。
+> 3. **严守范围与红线**：严格遵守计划文档 §0.2 非目标清单（严禁引入 Kafka/ClickHouse/MySQL/Redis/Celery/公式 AST/四维评分引擎/手写前端 DTO/裸 HTML `<table>`/`min-width: 1080px`），**不要提前实现 P1–P5 的业务功能**；单个 `.py`/`.ts`/`.vue` 文件严格 ≤ 400 行。
+> 4. **交付要求**：按 `docs/planning/v2-development-plan.md` 的 P0 实施清单逐项完成编码、迁移、自动化测试与 CI；本地实跑全部可运行检查并记录真实结果（不虚构未执行的测试）；提交并推送到 `origin/v2/p0-foundation`（不自动合并），最后输出最短人工验收步骤供我确认。
