@@ -40,10 +40,10 @@
 | **后端框架与库** | `FastAPI`、`Pydantic v2`、`pydantic-settings`、`orjson`、`uvicorn[standard]` | `uvloop` + `httptools`，起步 `--workers 1` + `--proxy-headers` |
 | **数据库访问** | `SQLAlchemy 2.0 (async)` + `psycopg[binary,pool]` + `Alembic` | 元数据用 ORM，高频批写用 `psycopg` 原生异步 `COPY`，分析查询用参数化 SQL / 连续聚合 |
 | **认证与源码定位** | `PyJWT`、`pwdlib[argon2]`、`symbolic`（Sentry Rust wheel）、`cachetools` | `symbolic` + 进程内 LRU 缓存 + `asyncio.to_thread()` |
-| **后端测试** | `pytest`、`pytest-asyncio`、`httpx` | 全部集成测试直连真实 TimescaleDB 测试库，零虚假 mock |
+| **后端与接口测试** | `pytest` + `pytest-asyncio` + `httpx`（白盒单测与进程内异步 DB 集成）+ **`xat`**（`captainamari/xat >= 0.7.0`，黑盒 HTTP 业务回归与容器发布冒烟） | `pytest` 直连真实 TimescaleDB 事务回滚，2 秒反馈；`xat` 对真实启动的 2 容器栈跑契约负向、`wait_until` 异步收敛与 `--tag smoke` 发布冒烟（仅列于 `dev` 依赖组，绝不打入生产镜像） |
 | **前端** | Node 22 LTS、`pnpm 10`、TS 5.8、`Vue 3.5`、`Vite 6`、`Vue Router 4`、`Pinia`、`@tanstack/vue-query`、`Element Plus`、`Tailwind CSS v4`、`ECharts` | 全站 100% 统一 Element Plus + Tailwind + 封装 `<AppChart>`；`openapi-typescript` + `openapi-fetch` |
 | **SDK** | TS 5.8 + `tsup`、`web-vitals` | 仅 2 入口：`@frontend-insight/sdk`（≤18 KiB gzip）与 `@frontend-insight/sdk/diagnostics` |
-| **部署与 CI** | 3 阶段 `Dockerfile`、2 容器 `docker-compose.yml`、可选 `Caddy`、2 个 GitHub Actions（`ci.yml` + `release.yml`）、1 份 `playwright.config.ts` | CI 预构建推送 GHCR；Playwright 必须覆盖 **Chromium + Firefox + WebKit** |
+| **部署与 CI** | 3 阶段 `Dockerfile`、2 容器 `docker-compose.yml`、可选 `Caddy`、2 个 GitHub Actions（`ci.yml` + `release.yml`）、1 份 `playwright.config.ts` | CI 预构建推送 GHCR 并执行 `xatrun --tag smoke`；Playwright 必须覆盖 **Chromium + Firefox + WebKit** |
 
 ---
 
@@ -138,6 +138,75 @@ flowchart TD
     P --> S["/projects/:id/settings 设置（接入指南与测试 / 模块与页面管理 / 成员权限 / SourceMap 与令牌 / 告警 Webhook）"]
 ```
 
+### 2.5 三层测试体系与私有库 `captainamari/xat` 接入指南
+
+#### 三层分工（各司其职，避免错配）
+1. **白盒单测与进程内异步 DB 集成（`apps/server/tests/`）→ `pytest` + `pytest-asyncio` + `httpx`**
+   - 负责：堆栈解析、错误指纹、Pydantic 契约边界、SQLAlchemy/TimescaleDB 聚合 SQL、`EventBatchWriter` 批写与背压、`symbolic` 缓存、时间/故障 mock。通过 `scope="session"` 迁移 + `scope="function"` 自动 `ROLLBACK` 事务隔离，2 秒反馈。
+2. **黑盒 HTTP 业务回归与发布冒烟（`tests/api_regression/`）→ `xat`（`captainamari/xat >= 0.7.0`）**
+   - 负责：对着真实启动的 **2 容器 Compose 栈（`app` + `postgres`）** 跑业务接口契约负向（`JsonTemplateProvider` + `OMIT` + `strict=False`）、异步批写入库收敛观察（`wait_until`）、脱敏 HTTP 现场（`--redact-http` + JSON v2 报告）以及容器发布冒烟（`--tag smoke -c 4 --junit-xml`），彻底替代旧仓库 15 个散装冒烟/集成脚本。
+   - **安全隔离**：`xat` 仅放在 `pyproject.toml` 的 `[dependency-groups] dev` 组中；生产 Dockerfile 执行 `uv sync --frozen --no-dev`，**生产镜像绝不包含 `xat` 或私有拉取密钥**。
+3. **浏览器采集与核心 UI 回归（`e2e/`）→ `Playwright`**
+   - 负责：Chromium / Firefox / WebKit 三浏览器下的真实 SDK 采集与核心界面交互闭环。
+
+#### 在 GitHub 同账号/组织下接入私有仓库 `captainamari/xat`
+
+> [!NOTE]
+> **先说明一个平台限制**：GitHub Packages 目前**不支持原生 Python (PyPI) 仓库**（仅支持 npm/Docker/Maven/NuGet/RubyGems）。因此在 GitHub 上拉取私有 `captainamari/xat`，推荐 **方案 A（SSH Deploy Key + `uv` Git 依赖）**，若未来想给多个项目分发纯 `.whl` 则选 **方案 B**。
+
+##### 方案 A（推荐，零维护、永不过期）：SSH Deploy Key + `uv` Git 依赖
+
+1. **生成专用只读密钥对**（本地临时生成，勿提交到 Git）：
+   ```bash
+   ssh-keygen -t ed25519 -C "frontend-insight-ci-read-xat" -f xat_deploy_key -N ""
+   ```
+2. **在 `captainamari/xat` 添加只读 Deploy Key**：
+   - 打开 `captainamari/xat` → **Settings → Deploy keys → Add deploy key**；
+   - Title 填 `frontend-insight-ci-readonly`，Key 粘贴 `xat_deploy_key.pub` 全文；
+   - **不要勾选** `Allow write access`（最小只读权限）。
+3. **在 `captainamari/frontend-insight` 写入 Actions Secret**：
+   - 打开 `captainamari/frontend-insight` → **Settings → Secrets and variables → Actions → New repository secret**；
+   - Name 填 `XAT_DEPLOY_KEY`，Secret 粘贴私钥 `xat_deploy_key` 全文；随后删除本地临时私钥文件。
+4. **在 `apps/server/pyproject.toml` 中固定版本 Tag（推荐先在 `xat` 打 `v0.7.0` Tag）**：
+   ```toml
+   [dependency-groups]
+   dev = [
+     "pytest>=8.3",
+     "pytest-asyncio>=0.25",
+     "httpx>=0.28",
+     "ruff>=0.9",
+     "pyright>=1.1",
+     "xat",
+   ]
+
+   [tool.uv.sources]
+   xat = { git = "https://github.com/captainamari/xat.git", tag = "v0.7.0" }
+   ```
+   > 本地开发时你的 Git 凭据已登录 GitHub，`uv sync` 直接通过 HTTPS 即可拉通；CI 通过下方的 `insteadOf` 自动重定向到 SSH Deploy Key，本地与 CI 无需写两套配置。
+5. **在 `.github/workflows/ci.yml` 与 `release.yml` 的测试 Job 中注入密钥**：
+   ```yaml
+   - name: Configure SSH Deploy Key for private xat
+     uses: webfactory/ssh-agent@v0.9.0
+     with:
+       ssh-private-key: ${{ secrets.XAT_DEPLOY_KEY }}
+
+   - name: Rewrite xat HTTPS URL to SSH for uv
+     run: |
+       git config --global \
+         url."ssh://git@github.com/captainamari/xat.git".insteadOf \
+         "https://github.com/captainamari/xat.git"
+
+   - name: Install backend & xat dev dependencies
+     working-directory: apps/server
+     run: uv sync --frozen
+   ```
+   *(替代备选 — **Fine-grained PAT**：若运行环境防火墙封锁 SSH 22 端口，可在 GitHub **Developer settings → Fine-grained tokens** 建一个**仅授权 `captainamari/xat` 的 `Contents: Read-only`** 令牌存入 `XAT_READ_TOKEN`，CI 中改用 `git config --global url."https://x-access-token:${{ secrets.XAT_READ_TOKEN }}@github.com/captainamari/xat.git".insteadOf "https://github.com/captainamari/xat.git"`；缺点是 Fine-grained PAT 最长 1 年过期需定期轮换，而 Deploy Key 永不过期。)*
+
+##### 方案 B（多项目复用时升级）：私有 Wheel 分发 / 私有 PyPI 源
+
+- **零额外服务器的轻量 Wheel 分发（GitHub Release）**：在 `captainamari/xat` 打 tag 时由 Actions 执行 `uv build` 将 `xat-0.7.0-py3-none-any.whl` 上传为 Release 附件；下游 CI 用只读 `XAT_READ_TOKEN` 执行 `gh release download v0.7.0 -R captainamari/xat -p '*.whl'` 后 `uv pip install xat-*.whl`，免除 Git clone。
+- **公司内网私有 PyPI 源**：若内网已有 Nexus / Gitea / GitLab Package Registry 或独立 `pypiserver` 容器，发布 wheel 后在 `apps/server/pyproject.toml` 增加 `[[tool.uv.index]]` 指向私有 Simple Index 即可完全按标准版本号 `xat>=0.7.0` 安装。
+
 ---
 
 ## 3. 分阶段开发与验收计划（P0–P5，共 6 周）
@@ -146,12 +215,12 @@ flowchart TD
 
 | 阶段 | 周次 | 建议分支 | 核心交付物 | 关键门禁 |
 | --- | --- | --- | --- | --- |
-| **P0** | 第 1 周 | `v2/p0-foundation` | 新仓库骨架、TimescaleDB 14 表迁移、认证 RBAC、项目管理、FastAPI→Vue OpenAPI 联调、Docker + `ci.yml` | 本地 30 秒启停；PR CI 5 分钟跑绿；权限矩阵全通过 |
-| **P1** | 第 2 周 | `v2/p1-sdk-and-usage` | 核心 SDK（`core`）、`asyncio`+`COPY` 批写器、连续聚合、页面与模块运营分析、接入测试页 | 200 eps p95 ≤30ms；可见 ≤3s；13 月查询 ≤300ms；三浏览器通过 |
-| **P2** | 第 3 周 | `v2/p2-errors-perf-pilot` | 统一错误提取（含 Firefox 修复）、错误聚类与状态流转、Web Vitals & API 性能看板、`release.yml` 镜像发布 | **强制真机灰度**：部署到目标 Ubuntu 22.04 服务器并接入第 1 个真实业务项目运行 48h |
-| **P3** | 第 4 周 | `v2/p3-runtime-diagnostics` | `sdk/diagnostics`（console/fetch/XHR/面包屑）、`error_diagnostics` 隔离存储、全文检索、安全词法高亮详情抽屉 | 权限隔离与撤权即时生效；XSS 惰性；三浏览器原文一致性；零高频轮询 |
-| **P4** | 第 5 周 | `v2/p4-sourcemaps` | multipart 直传 API、SourceMap 批量 CLI、`symbolic` Rust 解析 + LRU 缓存、详情源码高亮 | 真实 Vite 压缩构建报错 10 秒定位原始行列；缓存命中 ≤10ms |
-| **P5** | 第 6 周 | `v2/p5-tasks-alerts-ga` | 轻量任务与事件漏斗、透明健康灯、Webhook 告警、200 eps 长期压测与在线 `pg_dump` 灾备演练、精简活文档 | 全量 Go/No-Go 检查表通过，正式投产切换 |
+| **P0** | 第 1 周 | `v2/p0-foundation` | 新仓库骨架、TimescaleDB 14 表迁移、认证 RBAC、项目管理、FastAPI→Vue OpenAPI 联调、Docker + `ci.yml` + `xat` 接入 | 本地 30 秒启停；PR CI 5 分钟跑绿；`pytest` + `xat` 权限冒烟全通过 |
+| **P1** | 第 2 周 | `v2/p1-sdk-and-usage` | 核心 SDK（`core`）、`asyncio`+`COPY` 批写器、连续聚合、页面与模块运营分析、接入测试页 | 200 eps p95 ≤30ms；可见 ≤3s；13 月查询 ≤300ms；`xat` 契约负向与 `wait_until` 通过；三浏览器通过 |
+| **P2** | 第 3 周 | `v2/p2-errors-perf-pilot` | 统一错误提取（含 Firefox 修复）、错误聚类与状态流转、Web Vitals & API 性能看板、`release.yml` 镜像发布 + `xat --tag smoke` | **强制真机灰度**：部署到目标 Ubuntu 22.04 服务器并接入第 1 个真实业务项目运行 48h |
+| **P3** | 第 4 周 | `v2/p3-runtime-diagnostics` | `sdk/diagnostics`（console/fetch/XHR/面包屑）、`error_diagnostics` 隔离存储、全文检索、安全词法高亮详情抽屉 | `xat --redact-http` 六身份权限隔离与撤权即时生效；XSS 惰性；三浏览器原文一致性；零高频轮询 |
+| **P4** | 第 5 周 | `v2/p4-sourcemaps` | multipart 直传 API、SourceMap 批量 CLI、`symbolic` Rust 解析 + LRU 缓存、详情源码高亮 | 真实 Vite 压缩构建报错 10 秒定位原始行列；缓存命中 ≤10ms；`xat` 令牌/上传/映射回归通过 |
+| **P5** | 第 6 周 | `v2/p5-tasks-alerts-ga` | 轻量任务与事件漏斗、透明健康灯、Webhook 告警、200 eps 长期压测与在线 `pg_dump` 灾备演练、精简活文档 | 全量 Go/No-Go 检查表（含恢复后 `xat` 全量黑盒回归）通过，正式投产切换 |
 
 ---
 
@@ -161,24 +230,26 @@ flowchart TD
 
 #### 实施清单
 - **工程与部署底座**
-  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest`）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`。
+  - [ ] 初始化 `apps/server`（Python 3.12 + `uv` + `ruff` + `pyright` + `pytest` + `xat` dev 依赖）、`apps/web`（Node 22 + `pnpm 10` + Vue 3.5 + Vite 6 + Element Plus + Tailwind CSS v4 + Pinia + Vue Query + ECharts）、`packages/contract`、`packages/sdk`、`tests/api_regression`。
+  - [ ] 完成 `captainamari/xat` 的 `v0.7.0` Tag 与 GitHub 只读 Deploy Key（`XAT_DEPLOY_KEY`）配置，验证本地与 CI `uv sync --frozen` 拉取正常且生产镜像 `--no-dev` 不含 `xat`。
   - [ ] 编写 `deploy/docker-compose.dev.yml`（仅起 1 个 `timescaledb` 容器）与 `deploy/Dockerfile`（3 阶段构建：`node:22-slim` → `uv:python3.12-bookworm-slim` → `python:3.12-slim`）+ `deploy/docker-compose.yml`（`app` + `postgres` 2 容器）+ `deploy/Caddyfile.example`。
   - [ ] 实现容器入口脚本：用 PostgreSQL Session Advisory Lock 串行执行 `alembic upgrade head`，完成后 `exec uvicorn`。
-  - [ ] 建立 `.github/workflows/ci.yml`（触发于 `pull_request` 和 `push` 到 `main`，启用 `uv`、`pnpm`、Playwright 缓存）。
+  - [ ] 建立 `.github/workflows/ci.yml`（触发于 `pull_request` 和 `push` 到 `main`，启用 `uv`、`pnpm`、Playwright 缓存，串联 `pytest`、`xatrun`、Playwright）。
 - **数据库与后端核心**
   - [ ] 用 SQLAlchemy 2.0 + Alembic 创建初始迁移：14 张核心表 + `events` / `error_diagnostics` Hypertable + 压缩与 TTL 策略 + `metrics_hourly` / `metrics_daily` 连续聚合骨架。
   - [ ] 实现 Auth 模块：`POST /api/v1/auth/login`、`refresh`（HttpOnly Cookie 旋转 + `family_id` 重用吊销）、`logout`、`GET /api/v1/auth/me`、CLI `python -m insight.cli create-admin`（空库初始化首个管理员）+ 管理员创建/禁用/重置用户接口。
   - [ ] 实现项目管理与成员 RBAC：`GET/POST/PATCH /api/v1/projects`、`modules`、`pages`、`members` CRUD 与审计日志；确保项目 `owner`/`admin` 可管理本项目、`viewer` 只读、跨项目返回 403。
   - [ ] 实现 `/health/live`（进程存活）与 `/health/ready`（PG 连通性 + 批写队列背压状态）。
+  - [ ] 编写首批 `xat` 黑盒用例 `tests/api_regression/test_auth_projects.py`（标 `@case_meta(tags=("smoke", "auth"))`，覆盖登录、刷新旋转、建项目、跨项目 403 与清理）。
 - **前端底座**
   - [ ] 配置 `openapi-typescript` 脚本，从 FastAPI OpenAPI 一键生成 `apps/web/src/api/schema.d.ts` 与 `openapi-fetch` 客户端（含并发 401 刷新单飞锁 mutex，修复旧版并发刷新互踢 Bug）。
   - [ ] 完成登录页、`/projects` 项目卡片列表（搜索/分页/创建项目弹窗）、统一左右导航框架 `AppLayout.vue`、全局时间窗（`7d/30d/90d/180d/365d/custom`）与 `env`（`prod/staging/dev`）URL 状态管理、设置页中的成员与模块/页面管理。
   - [ ] 封装通用 `<AppChart>`（ECharts）与状态空态组件。
 
 #### P0 验收门禁
-- **自动化**：`ruff check` + `pyright` + `pytest`（覆盖 Auth 旋转/重用检测、四类角色跨项目 RBAC、Alembic 空库与重复执行幂等）+ 前端 `vue-tsc` + `pnpm build` + Playwright 基础登录/建项目/授权 E2E（Chromium + Firefox + WebKit）。
+- **自动化**：`ruff check` + `pyright` + `pytest`（覆盖 Auth 旋转/重用检测、四类角色跨项目 RBAC、Alembic 空库与重复执行幂等）+ `xatrun tests/api_regression --tag smoke -c 2 --redact-http --junit-xml report.xml` + 前端 `vue-tsc` + `pnpm build` + Playwright 基础登录/建项目/授权 E2E（Chromium + Firefox + WebKit）。
 - **手工**：执行 `docker compose up -d` 30 秒内就绪；创建管理员 → 登录 → 建项目 → 添加项目 `owner` 与 `viewer` → 验证 `owner` 可配模块/页面、`viewer` 仅只读、未授权用户 403；刷新浏览器 URL 状态不丢。
-- **Stop 条件**：任何前端代码出现手写后端响应 DTO、引入裸 `<table>` 或 `min-width: 1080px`、Dockerfile 使用 Alpine 或把 devDependencies 打入运行镜像。
+- **Stop 条件**：任何前端代码出现手写后端响应 DTO、引入裸 `<table>` 或 `min-width: 1080px`、Dockerfile 使用 Alpine 或把 `pytest`/`xat` 等 devDependencies 打入运行镜像。
 
 ---
 
@@ -199,16 +270,17 @@ flowchart TD
   - [ ] 实现 `POST /v1/events`：先查项目配置缓存（30s TTL）验证 `appId` + **精确 Origin 白名单后再设 CORS 头**（修复旧版无条件反射 Bug）；基于真实客户端 IP（`--proxy-headers`）+ 项目维度做滑动窗口限流；Pydantic v2 严格校验 + 可选 `userId` HMAC-SHA256 哈希。
   - [ ] 实现进程内有界批写器 `EventBatchWriter`（`asyncio.Queue(maxsize=20000)`，每 1 秒或 500 条触发一次 `psycopg` 异步 `COPY` 批量写入 `events` 表；背压满队列返回 503 并计指标；`lifespan` 关闭时排空刷盘）。
   - [ ] 完善 TimescaleDB `metrics_hourly` & `metrics_daily` 连续聚合刷新策略（每 1 分钟刷新最近窗口）与 `page_view`/`page_leave` 关联统计 SQL。
-- **运营分析 API 与前端页面**
+- **运营分析 API、黑盒契约回归与前端页面**
   - [ ] 实现运营分析接口：项目汇总卡（单次 SQL 批查无 N+1）、页面与模块运营读模型（PV、已登录 UV 与匿名访客并列展示、VV、DAU/WAU/MAU、平均有效停留时长、项目时区小时分布、跳出率、13 个月日/周/月趋势、未归类路由列表）。
+  - [ ] 新增 `xat` 契约模板 `tests/api_regression/contracts/ingestion.json` 与 `test_ingestion_usage.py`：用 `JsonTemplateProvider` + `OMIT` + `strict=False` 覆盖 `POST /v1/events` 正/负向契约与非法 Origin CORS 断言，用 `wait_until` 验收“上报 → 批写落库 → 运营分析接口可见”。
   - [ ] 交付前端：`/projects/:id/usage` 运营分析页（模块筛选、指标卡、ECharts 趋势与小时分布柱图、页面排行表、未归类路由一键绑定弹窗）+ 设置页“接入指南”（复制带当前 `appId` 的代码片段 + 一键发测试事件并实时轮询确认已入库）。
 
 #### P1 验收门禁
 - **自动化**：
   - SDK 三浏览器（Chromium/Firefox/WebKit）实测：含非 HTTPS UUID、阻断 storage、SPA 切换先 leave 后 view、429 重试与包体 ≤ 18 KiB；
-  - 后端压测脚本（pytest/locust/httpx）：200 eps 持续 30 秒，接收 HTTP p95 ≤ 30 ms，入库可见 ≤ 3 s，零事件丢失；
-  - 灌入 13 个月模拟聚合数据，1 年趋势查询 p95 ≤ 300 ms；
-  - 安全负向测试：非法 Origin 拒收且不反射 CORS、非法字段拒收。
+  - `xatrun tests/api_regression -c 4 --redact-http` 全通过（含 `POST /v1/events` 缺参/非法类型/CORS 负向与 `wait_until` 异步收敛）；
+  - 后端压测脚本（`httpx`）：200 eps 持续 30 秒，接收 HTTP p95 ≤ 30 ms，入库可见 ≤ 3 s，零事件丢失；
+  - 灌入 13 个月模拟聚合数据，1 年趋势查询 p95 ≤ 300 ms。
 - **手工**：新建项目 → 复制接入代码到 Demo → 点击“发送测试事件” 3 秒内在设置页看到链路绿色就绪 → 访问运营分析页核对 PV/UV/VV/停留/未归类归类。
 - **Stop 条件**：任何查询将 >2,000 行原始明细拉入 Python 内存做循环聚合；基础包超过 18 KiB 或引入 `mangleProps`。
 
@@ -228,13 +300,14 @@ flowchart TD
   - [ ] 移植多浏览器堆栈解析器与错误指纹归一化算法至 Python（参考旧版 [error-stack.ts](../../packages/server-core/src/error-stack.ts) 与 [consumer/index.ts](../../apps/consumer/src/index.ts#L64-L103)）。
   - [ ] 在 `EventBatchWriter` 批量落盘时同步 `UPSERT` `error_groups` 表（维护首见/末见时间、发布版本、总次数、影响用户数）。
   - [ ] 实现错误聚类列表 API（按路由/类别/版本/状态筛选 + 游标分页）、状态流转 API（`open`/`resolved`/`ignored`，新版本复发自动重开）、以及性能看板 API（LCP/INP/CLS/FCP/TTFB P75/P90、慢接口 TOP、JS/API/资源错误率——**绝无 24 小时延迟锁**，样本不足仅返回 `sampleCount` 提示）。
+  - [ ] 新增 `xat` 用例 `tests/api_regression/test_quality_errors.py`（覆盖错误上报 → `wait_until` 聚类可见 → 标记已解决 → 新版本复发自动重开、以及错误率分母精确断言）。
 - **前端质量与性能页面**
   - [ ] 交付 `/projects/:id/quality` 基础版：错误组列表（可折叠查看最近实例、筛选、标记已解决/忽略）+ 性能 Tab（Web Vitals 卡片与趋势、慢接口 TOP 表）。
 - **CI/CD 生产发布流**
-  - [ ] 建立 `.github/workflows/release.yml`：打 `v*` Tag 时自动构建 `linux/amd64` + `linux/arm64` 多架构单一 `app` 镜像推送到 GHCR，并在 Runner 上跑 2 容器 Compose 冒烟测试。
+  - [ ] 建立 `.github/workflows/release.yml`：打 `v*` Tag 时自动构建 `linux/amd64` + `linux/arm64` 多架构单一 `app` 镜像推送到 GHCR，并在 Runner 上启动 2 容器 Compose 栈执行 `xatrun tests/api_regression --tag smoke -c 4 --redact-http --junit-xml smoke.xml` 作为发布冒烟门禁。
 
 #### P2 验收门禁（含强制真机灰度！）
-- **自动化**：Chromium + **Firefox** + WebKit 三浏览器真实抛错（JS 同步异常、Promise 拒绝、资源 404、API 500、Vue 组件报错），断言错误组聚类准确、Firefox 栈帧完整、错误率分母精确、刚发生的错误 3 秒内刷新立即可见。
+- **自动化**：Chromium + **Firefox** + WebKit 三浏览器真实抛错（JS 同步异常、Promise 拒绝、资源 404、API 500、Vue 组件报错），断言错误组聚类准确、Firefox 栈帧完整、错误率分母精确、刚发生的错误 3 秒内刷新立即可见；`release.yml` 容器栈 `xat` 冒烟门禁全绿。
 - **强制真机灰度验收（不通过不得进入 P3！）**：
   1. 在目标 Ubuntu 22.04 服务器上仅放置 `docker-compose.yml` + `.env`（**零源码、零编译**），执行 `docker compose pull && docker compose up -d` 完成部署并配通 HTTPS；
   2. 接入公司第 1 个真实内部 Web 业务项目（测试/预发环境），运行 **≥48 小时**；
@@ -256,15 +329,15 @@ flowchart TD
   - [ ] `EventBatchWriter` 将含 `diagnostic` 的事件拆分为两部分写入：基础统计进 `events`，原始信封进 `error_diagnostics`（独立 Hypertable，默认 14 天 TTL）；增加**项目每日诊断容量配额熔断**（超配额仅拒收诊断原文，**基础错误计数不丢**）。
   - [ ] 实现授权详情 API `GET /api/v1/projects/:id/diagnostics/:eventId`、全文搜索 API `POST /api/v1/projects/:id/diagnostics/search`（走 PG `pg_trgm` / `JSONB` 索引，查询范围默认 ≤7 天，严禁 32MB 内存全扫）与单实例 JSON/文本导出 API。
   - [ ] 严格执行 `can_read_diagnostics` 服务端拦截：普通列表接口绝不夹带原文；无权返回 403；撤权即时生效（无前端权限缓存绕过）；所有原文读取与导出写 `audit_logs`（不记录原文内容）；详情响应带 `Cache-Control: no-store`。
+  - [ ] 新增 `xat` 用例 `tests/api_regression/test_diagnostics_access.py`：以 `--redact-http` 完整验证 6 身份权限矩阵、撤权即时 403、普通列表不夹带原文以及日配额熔断。
 - **前端安全富展示详情抽屉**
   - [ ] 移植安全词法高亮器 [diagnostic-code.ts](../../apps/web/src/diagnostic-code.ts)（纯 Vue 文本节点，严禁 `v-html`），展示：错误原文与结构化栈帧、关联 `console` 时间线、关联失败请求头/正文、用户面包屑、环境快照、一键复制证据与受限导出。
   - [ ] **根治旧版 UX 灾难**：**禁止 1 秒轮询**，**禁止监听 `window.blur` 清空页面**；通过稳定的单实例深链接 `/projects/:id/quality?eventId=...` 方便研发在群里分享排障。
 
 #### P3 验收门禁
 - **自动化**：
-  - 6 身份权限矩阵测试（平台 admin / 项目 owner / 授权 viewer / 普通 viewer / 跨项目成员 / 未登录），含即时撤权验证；
-  - 含 `<script>`/`<svg onload>` XSS 载荷与含 `token=` 原文的端到端三浏览器一致性与渲染惰性断言；
-  - 超日配额熔断测试（原文停止落盘，但错误计数仍 100% 准确）。
+  - `pytest` + `xatrun tests/api_regression/test_diagnostics_access.py --redact-http` 覆盖 6 身份权限矩阵、即时撤权、JSON v2 报告凭证脱敏与超日配额熔断；
+  - 含 `<script>`/`<svg onload>` XSS 载荷与含 `token=` 原文的端到端三浏览器一致性与渲染惰性断言。
 - **手工**：在 Demo 依次打 `console.info/warn/error` → 发起返回 503 JSON 的接口 → 抛真实异常 → 授权账号在详情抽屉看全完整证据链并一键复制；普通 viewer 仅见错误统计，看不到任何原文。
 - **Stop 条件**：普通错误列表 API 响应中泄露任何原文消息/正文；详情抽屉存在 `v-html` 或定时高频轮询；诊断表缺少每日容量配额保护。
 
@@ -282,14 +355,15 @@ flowchart TD
 - **Rust 高性能解析与缓存**
   - [ ] 使用 Sentry 官方 **`symbolic`** 库实现 SourceMap 映射服务：先查内存 LRU 缓存（`cachetools.LRUCache` 缓存已编译 `SourceMapCache` / 映射结果），未命中时在 `asyncio.to_thread()` 中解析并提取原始文件路径、函数名、行列号及上下 5 行源码片段。
   - [ ] 明确区分映射状态：`mapped`、`no_sourcemap`、`version_mismatch`、`no_sources_content`、`parse_failed`；始终保留原始编译栈供切换对照。
-- **批量上传 CLI 与前端展示**
+- **批量上传 CLI、黑盒回归与前端展示**
   - [ ] 编写极简 `tools/sourcemap-cli`（支持 `upload --url ... --token ... --project ... --release ... --dir ./dist/assets`，自动扫描目录内全部 `*.js.map` 并发上传 + 429/5xx 重试 + 上传完可选自动删 `.map` 防误发布到公网）。
+  - [ ] 新增 `xat` 用例 `tests/api_regression/test_sourcemaps.py`：覆盖令牌签发 → multipart 上传 `.map` → 跨 release 隔离 → 吊销令牌 401 → 删除版本配额释放。
   - [ ] 在详情抽屉新增“源码视图 / 原始编译栈”切换与命中行高亮；在设置页新增 SourceMap 令牌签发与版本列表。
 
 #### P4 验收门禁
 - **自动化**：
   - 真实 Vite 生产压缩构建一个含 TypeScript/Vue 报错的测试页 → 用 CLI 批量上传 `.map` → 真实浏览器触发错误 → 后端经 `symbolic` 精准还原原文件/行号/源码片段；
-  - 重复读取同一错误断言命中 LRU 缓存耗时 ≤ 10 ms；不同 `release` 同名 `index.js` 绝不串配；缺失 `.map` 时优雅降级显示编译栈。
+  - 重复读取同一错误断言命中 LRU 缓存耗时 ≤ 10 ms；不同 `release` 同名 `index.js` 绝不串配；缺失 `.map` 时优雅降级显示编译栈；`xat` SourceMap 回归全通过。
 - **手工**：在公司真实项目构建流水线（或本地打包）试跑一次 CLI 批量上传，验证从报错到定位原始源码行全程 ≤ 10 秒。
 - **Stop 条件**：仍要求 base64 上传或连带上传 JS 文件；每次查询都重新磁盘全量解析无 LRU 缓存；无权限控制直接暴露 `.map` 原文件下载。
 
@@ -309,7 +383,7 @@ flowchart TD
   - [ ] 实现后台轻量告警巡检任务（每 5 分钟运行一次，带 `cooldown_minutes` 冷却防风暴），支持推送 **飞书 / 钉钉 / 企业微信 / 通用 Webhook JSON**，并提供“发送测试告警”按钮与投递历史表。
 - **最终压测、灾备演练与精简文档**
   - [ ] 在 4C8G 限制容器中完成 200 eps 持续压测、TimescaleDB 压缩率实测与 13 个月查询压测。
-  - [ ] 编写并演练在线热备脚本（`pg_dump -Fc` + SourceMap 同步）与破坏性 `pg_restore` 恢复演练（确认 0 停服备份、恢复后业务读写 100% 正常）。
+  - [ ] 编写并演练在线热备脚本（`pg_dump -Fc` + SourceMap 同步）与破坏性 `pg_restore` 恢复演练（恢复后执行全量 `xatrun tests/api_regression -c 4 --redact-http` 验证业务读写 100% 正常）。
   - [ ] 编写最终 **4 份精简活文档**：根目录 `README.md`、`docs/development.md`、`docs/sdk-integration.md`、`docs/operations.md`（历史 v1.8 归档或清理，不再并行维护 130 篇文档）。
 
 #### P5 最终投产 Go / No-Go 检查表
@@ -319,10 +393,10 @@ flowchart TD
 | **写入吞吐与延迟** | 200 eps 峰值下 `POST /v1/events` p95 ≤ 30 ms，入库可见 ≤ 3 s，0 丢数 | 自动化压测 |
 | **查询性能** | 20 项目首页、核心运营/质量看板、13 个月趋势 p95 ≤ 300 ms | 自动化压测 |
 | **资源占用** | 4C8G 限制下 `app` + `postgres` 常驻总内存 ≤ 2 GiB | `docker stats` 实测 |
-| **跨浏览器兼容** | Chromium / Firefox / WebKit 三浏览器通过核心采集 + 错误堆栈 + 诊断原文 E2E | `ci.yml` + 实测 |
-| **安全与权限** | CORS 精确白名单、真实 IP 限流生效、项目级 RBAC 与 `can_read_diagnostics` 撤权即时生效、零 `v-html` | 自动化安全测试 |
+| **全栈自动化回归** | `pytest`（白盒/异步集成）+ `xat`（黑盒 API 回归与冒烟）+ Playwright（Chromium/Firefox/WebKit）全绿 | `ci.yml` + `release.yml` |
+| **安全与权限** | CORS 精确白名单、真实 IP 限流生效、项目级 RBAC 与 `can_read_diagnostics` 撤权即时生效、零 `v-html` | `pytest` + `xat --redact-http` |
 | **SourceMap 与告警** | 真实压缩项目 10 秒定位源码行；飞书/钉钉/企微 Webhook 真实收到告警 | 手工实测 |
-| **零停服备份与发布** | CI 推镜像 → 生产机 `pull & up` 10 秒升级；在线 `pg_dump` 0 停服 + `pg_restore` 演练通过 | 目标服务器实测 |
+| **零停服备份与发布** | CI 推镜像 → 生产机 `pull & up` 10 秒升级；在线 `pg_dump` 0 停服 + `pg_restore` 后 `xat` 回归通过 | 目标服务器实测 |
 | **真实业务验证** | 至少 2 个真实内部项目持续接入运行 ≥ 7 天，产品与研发日常使用反馈正向 | Owner 签署 |
 
 ---
@@ -348,7 +422,7 @@ flowchart TD
 3. 每个 PR 控制体量，描述仅需包含 5 项高价值内容（拒绝形式主义）：
    - 本批勾选完成的任务清单；
    - 新增/变更的数据库迁移与 API 路由；
-   - `ci.yml` 通过记录（含单测、集成测试、三浏览器 E2E）；
+   - `ci.yml` 通过记录（含 `pytest`、`xat` 黑盒回归与三浏览器 Playwright）；
    - 性能/资源实测数据（适用阶段）；
    - 最短人工复验步骤与遗留问题。
 
@@ -356,4 +430,4 @@ flowchart TD
 
 每开始一个新阶段（以 P0 为例，后续替换为 P1–P5），可直接复制以下说明作为任务指令：
 
-> 请基于 `docs/planning/v2-development-plan.md` 和 `docs/reviews/v2-audit-and-refactor-plan.md` 实施 **Frontend Insight v2.0 的 P0 阶段**。先核对当前目标分支最新提交，创建分支 `v2/p0-foundation`。严格遵守技术栈冻结（Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2.0 async + psycopg3 + Alembic + PostgreSQL 17/TimescaleDB + Vue 3 + Vue Query + Element Plus + Tailwind + ECharts）与非目标清单（严禁引入 Kafka、ClickHouse、MySQL、公式 AST、四维评分引擎或任何非本阶段范围功能）。按 P0 实施清单逐项完成代码、迁移、自动化测试与 Docker/CI 骨架，确保单文件 ≤ 400 行、全部自动化门禁通过，并输出最短手工验收步骤供我确认后再合并。
+> 请基于 `docs/planning/v2-development-plan.md` 和 `docs/reviews/v2-audit-and-refactor-plan.md` 实施 **Frontend Insight v2.0 的 P0 阶段**。先核对当前目标分支最新提交，创建分支 `v2/p0-foundation`。严格遵守技术栈冻结（Python 3.12 + FastAPI + Pydantic v2 + SQLAlchemy 2.0 async + psycopg3 + Alembic + PostgreSQL 17/TimescaleDB + Vue 3 + Vue Query + Element Plus + Tailwind + ECharts；测试分层为 `pytest` 白盒/异步集成 + `xat` 黑盒 HTTP 回归与冒烟 + Playwright 三浏览器 E2E）与非目标清单（严禁引入 Kafka、ClickHouse、MySQL、公式 AST、四维评分引擎或任何非本阶段范围功能）。按 P0 实施清单逐项完成代码、迁移、自动化测试与 Docker/CI 骨架，确保单文件 ≤ 400 行、全部自动化门禁通过，并输出最短手工验收步骤供我确认后再合并。

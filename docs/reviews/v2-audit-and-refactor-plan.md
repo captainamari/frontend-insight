@@ -172,7 +172,11 @@ flowchart LR
    - **彻底移除 MySQL + ClickHouse 双库**：元数据与事件明细同库强一致；Hypertable 按天自动分片，过期 `drop_chunks` 毫秒级释放空间（彻底根治 ClickHouse 同步 `ALTER TABLE DELETE` 死循环）；列式压缩获得 85%–95% 压缩率；**Continuous Aggregates（连续聚合视图）** 让 13 个月趋势查询毫秒级返回，彻底解决 90 天 TTL 矛盾；`JSONB` + `GIN`/`pg_trgm` 原生支撑诊断全文检索。
    - **未来演进边界**：仅当真实流量突破 **500 万–1,000 万事件/天** 时，才沿后端 `EventRepository` 抽象接口把事件表切向 ClickHouse（直写 `async_insert`，仍不盲目引入 Kafka）。
 2. **后端（Python 3.12）**：
-   - 工具链：**`uv`**（包管理与 `uv.lock`）+ **`ruff`**（lint + format）+ **`mypy`/`pyright`** + **`pytest` + `pytest-asyncio` + `httpx`**。
+   - 工具链：**`uv`**（包管理与 `uv.lock`）+ **`ruff`**（lint + format）+ **`mypy`/`pyright`**。
+   - **三层测试金字塔**：
+     - 白盒单测与进程内异步 DB 集成：**`pytest` + `pytest-asyncio` + `httpx`**（支持 `async/await`、参数化矩阵、事务自动回滚，2 秒反馈）；
+     - 黑盒 HTTP 业务回归与容器发布冒烟：**`xat`**（自研 `captainamari/xat >= 0.7.0`，方法级子进程隔离、超时强杀、`JsonTemplateProvider + OMIT` 契约负向、`wait_until` 异步收敛轮询、`--redact-http` 脱敏失败现场、`--tag smoke` + JUnit XML），彻底替代旧仓库 15 个散装集成/冒烟脚本；
+     - 浏览器端采集与核心 UI 闭环：**`Playwright`**（Chromium + Firefox + WebKit 三浏览器）。
    - Web 与契约：**`FastAPI`** + **`Pydantic v2`** + **`pydantic-settings`** + **`orjson`** + **`uvicorn[standard]`**（内置 `uvloop` + `httptools`，起步 **`--workers 1`**，零多进程锁冲突，无需 Redis/Celery）。
    - 数据访问：**`SQLAlchemy 2.0 (async)`** + **`psycopg[binary,pool]`**（v3 原生异步 + `COPY`）+ **`Alembic`**。
    - 安全与 SourceMap：**`PyJWT`** + **`pwdlib[argon2]`**；**`symbolic`**（Sentry 官方 Rust wheel）+ **`cachetools`**（LRU 缓存）+ `asyncio.to_thread()`。
@@ -189,7 +193,7 @@ flowchart LR
 
 1. **单一 3 阶段 Dockerfile（关键：**必须用 Debian `slim`，绝不用 `alpine`！**）**：
    - **Stage 1 (`node:22-slim`)**：构建 `apps/web` 与 `packages/sdk`，产出静态 `dist/`（Node 不进运行镜像）。
-   - **Stage 2 (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim`)**：先仅拷贝 `pyproject.toml` + `uv.lock` 运行 `uv sync --frozen --no-dev --no-install-project`（100% 命中层缓存），再拷贝 `apps/server/`。
+   - **Stage 2 (`ghcr.io/astral-sh/uv:python3.12-bookworm-slim`)**：先仅拷贝 `pyproject.toml` + `uv.lock` 运行 `uv sync --frozen --no-dev --no-install-project`（100% 命中层缓存；**生产镜像不安装 `pytest`/`xat` 等 dev 依赖，构建期也无需任何私有 `xat` 密钥**），再拷贝 `apps/server/`。
    - **Stage 3 (`python:3.12-slim`)**：基于 glibc 的 Debian slim，直接秒装 `symbolic`、`psycopg[binary]`、`orjson`、`pydantic-core` 的 `manylinux` 预编译 wheel（无须编译 Rust/C 扩展）；仅拷贝 `.venv`、后端源码和静态前端资源，非 root 用户运行，镜像约 **200 MB**。
 2. **2 容器生产编排 + 可选外层 Caddy**：
    - `app` 容器由 FastAPI 直接托管 API、前端 SPA 静态文件及 `/sdk/tracker.js`（不再维护容易丢头的内层 Nginx）；Uvicorn 开启 `--proxy-headers --forwarded-allow-ips="*"` 还原真实客户端 IP。
@@ -198,7 +202,7 @@ flowchart LR
 3. **极简迁移、配置、发布与在线热备**：
    - **迁移**：容器入口通过 PostgreSQL Session Advisory Lock 串行执行 `alembic upgrade head`，成功后再 `exec uvicorn`。
    - **密钥**：单机部署使用仓库外 `chmod 600 .env` + `pydantic-settings`（同时兼容 `*_FILE`），彻底告别 `sudo` + `GID 10001` 权限脚本。
-   - **发布**：GitHub Actions `release.yml` 构建多架构镜像推 GHCR/私有仓；目标 Ubuntu 22.04 服务器**不装 Python/Node/git、不拉源码**，仅放 `docker-compose.yml` + `.env`，升级只需 `docker compose pull && docker compose up -d`。
+   - **发布**：GitHub Actions `release.yml` 构建多架构镜像推 GHCR/私有仓，并在 Runner 上启动 2 容器栈执行 `xatrun tests/api_regression --tag smoke -c 4 --redact-http` 作为发布冒烟门禁；目标 Ubuntu 22.04 服务器**不装 Python/Node/git、不拉源码**，仅放 `docker-compose.yml` + `.env`，升级只需 `docker compose pull && docker compose up -d`。
    - **备份**：宿主机每日 `cron` 执行 `pg_dump -Fc` **在线热备（0 停服）**，彻底告别全停服 + 双轮 ClickHouse 外部排序。
 
 ---
@@ -220,7 +224,7 @@ frontend-insight/
 │   │   │   ├── schemas/        # Pydantic v2 请求/响应契约（导出 OpenAPI）
 │   │   │   ├── modules/        # auth / projects / ingestion / analytics / errors / diagnostics / sourcemaps / tasks / alerts
 │   │   │   └── jobs/           # asyncio 批量刷盘器、告警巡检、过期清理
-│   │   └── tests/              # pytest + httpx 单元与真 PG 集成测试
+│   │   └── tests/              # pytest + httpx 白盒单测与进程内异步 PG 集成测试
 │   └── web/                    # Vue 3 + Pinia + Vue Query + Element Plus + Tailwind + ECharts
 │       └── src/
 │           ├── api/            # openapi-typescript 自动生成客户端
@@ -230,6 +234,8 @@ frontend-insight/
 ├── packages/
 │   ├── contract/               # 极简 6 事件 JSON Schema（SDK 与 Python 后端共同校验）
 │   └── sdk/                    # TypeScript + tsup（core + diagnostics 双入口 + 最小 Demo）
+├── tests/
+│   └── api_regression/         # xat 黑盒 HTTP 业务回归、契约模板（contracts/）与发布冒烟
 ├── tools/
 │   └── sourcemap-cli/          # 批量目录上传 CLI（Node 或 Python 单文件均可）
 ├── deploy/
@@ -246,10 +252,10 @@ frontend-insight/
 | 处置分类 | 具体模块与现有文件 | 说明 |
 | --- | --- | --- |
 | **直接提炼复用（前端/SDK/算法思想）** | • 安全词法高亮渲染器（零 `v-html`）：[diagnostic-code.ts](../../apps/web/src/diagnostic-code.ts)、[DiagnosticCodeBlock.vue](../../apps/web/src/components/DiagnosticCodeBlock.vue)<br>• 多浏览器堆栈解析规则（转写为 Python）：[error-stack.ts](../../packages/server-core/src/error-stack.ts)<br>• 错误指纹归一化算法（转写为 Python）：[consumer/index.ts](../../apps/consumer/src/index.ts#L64-L103)<br>• 页面可见时长分段与路由归一化状态机：[tracker.ts](../../packages/web-tracker/src/tracker.ts)<br>• Refresh Token 旋转与权限隔离设计：[auth.ts](../../packages/server-core/src/auth.ts) | 过去 4 个月最值钱的业务语义沉淀，清洗后迁入 v2.0。 |
-| **用 Python + 新架构重写** | • Ingestion 批写与查询聚合（Python FastAPI + `psycopg COPY` + TimescaleDB 连续聚合）<br>• SourceMap 解析与批量上传（`symbolic` Rust wheel + LRU 缓存 + multipart 直传）<br>• Web SDK（合并为 `core` + `diagnostics`，修复 Firefox/HTTP/storage 缺陷）<br>• Vue 管理端（Vue Query + Tailwind + 统一 Element Plus/ECharts，按 ≤400 行拆分） | 旧实现债台高筑且语言不匹配，重写比修补更干净、更快。 |
+| **用 Python + 新架构重写** | • Ingestion 批写与查询聚合（Python FastAPI + `psycopg COPY` + TimescaleDB 连续聚合）<br>• SourceMap 解析与批量上传（`symbolic` Rust wheel + LRU 缓存 + multipart 直传）<br>• 黑盒接口回归与冒烟（统一迁至 **`xat`**，替代旧 `m5/m6/m8-http-smoke.mjs` 与 12 个 `*-integration.ts`）<br>• Web SDK（合并为 `core` + `diagnostics`，修复 Firefox/HTTP/storage 缺陷）<br>• Vue 管理端（Vue Query + Tailwind + 统一 Element Plus/ECharts，按 ≤400 行拆分） | 旧实现债台高筑且语言不匹配，重写比修补更干净、更快。 |
 | **果断废弃删除** | • 公式 AST 引擎、指标版本库、血缘 DAG、四维评分向导（`formula.ts`, `metric-library.ts`, `score-*.ts`, `MetricsView.vue`, `MetricLibraryPanel.vue`, `ScoreManagementPanel.vue`）<br>• 48h 重复操作双通道与 Kafka 事务（`repeated-*.ts`, `object-reference*.ts`, `apps/consumer`）<br>• 组织目录 k=5 与 C07-A 声明（`organization-*.ts`, `usage-source.ts`）<br>• 异常访问规则、探针策略、远程诊断策略轮询（`policy.ts`, `DiagnosticSettings` 策略部分）<br>• 29 个历史 CI、16 份阶段 Playwright 配置、M0–M8 历史脚本与 130 篇冗余文档 | 一次性卸掉 ~6.5 万行最大历史包袱。 |
 
 ### 4.3 详细分阶段开发与验收计划
 
-完整的 **P0–P5 六阶段逐项任务清单、冻结数据模型（14 张表）、事件契约 v4、API 与权限矩阵、性能硬红线、人工验收步骤、Stop 条件以及 AI 接力开发提示词**，请直接查阅配套文档：
+完整的 **P0–P5 六阶段逐项任务清单、冻结数据模型（14 张表）、事件契约 v4、API 与权限矩阵、私有 `xat` 仓库 Deploy Key / 私有源集成指南、性能硬红线、人工验收步骤、Stop 条件以及 AI 接力开发提示词**，请直接查阅配套文档：
 - 详细逐批开发与验收计划：[v2-development-plan.md](../planning/v2-development-plan.md)
