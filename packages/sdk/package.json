@@ -1,0 +1,7 @@
+{
+  "name": "@frontend-insight/sdk",
+  "version": "2.0.0-p0",
+  "private": true,
+  "type": "module",
+  "description": "Frontend Insight v2.0 Web SDK workspace placeholder (implemented in P1-P3)"
+}

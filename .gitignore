@@ -1,25 +1,36 @@
-.env.m0
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.xml
+report.json
+smoke.xml
+
+# Node / pnpm / Frontend
 node_modules/
 dist/
-.env
-.env.m1
-.env.m2-m4
-.env.m5
-.env.production
-.secrets/
-.runtime/
-backups/
-*.tsbuildinfo
-npm-debug.log*
-.DS_Store
-coverage/
+.vite/
+*.local
+.eslintcache
+
+# Playwright / E2E
 playwright-report/
 test-results/
+blob-report/
 
-artifacts/
+# Environment & Secrets
+.env
+.env.*
+!.env.example
 
-# Build-generated synthetic JS/manifest only; maps stay private.
-apps/demo-app/public/d5/
-*.sourcemap-credential.json
-
-apps/demo-app/public/d7/
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+*.swp

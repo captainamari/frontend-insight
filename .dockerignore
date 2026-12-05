@@ -1,23 +1,22 @@
 .git
 .github
-node_modules
+.venv
+apps/server/.venv
+apps/server/.pytest_cache
+apps/server/.ruff_cache
+apps/server/tests
+**/__pycache__
+**/*.py[cod]
 **/node_modules
-**/dist
-npm-debug.log*
+apps/web/dist
+e2e/*
+!e2e/package.json
+tests
 docs
-.env*
-
-# Generated verification evidence stays on host/mounted evidence volumes.
-artifacts
-test-results
 playwright-report
-
-# Never send production secrets, backups or runtime state to any image build.
-.secrets
-.runtime
-backups
-deployment-info*.txt
-
-# Upload credential files must never enter Docker build contexts.
-**/*.sourcemap-credential.json
-*.sourcemap-credential.json
+test-results
+.env
+.env.*
+*.xml
+report.json
+.DS_Store

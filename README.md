@@ -1,83 +1,70 @@
-# Frontend Insight
+# Frontend Insight v2.0
 
-内部 Web 产品运营分析系统。它回答页面和功能是否真正被看见、持续使用，关键任务是否完成，以及停留和操作耗时是否符合显式业务目标；同时明确区分账号、匿名浏览器和会话。
+面向内网 Web 产品（≤20 项目、日事件 ≤100 万、单台 2C4G–4C8G Linux 服务器）的私有化前端运营分析与质量诊断平台。
 
-v1.8 使用 contract v3 和版本化指标服务。登录后进入全部项目，项目内只有项目概览、业务分析、页面分析、指标管理和设置五个正式模块。运营分数与质量分数独立，缺失事实与真实零值分开；SDK 当前部署版本 0.8.0。
+> 当前分支：`v2/p0-foundation`（P0 工程底座、单库基线、认证 RBAC 与 CI 闭环）。  
+> 详细规划与架构审计见 [docs/planning/v2-development-plan.md](docs/planning/v2-development-plan.md) 与 [docs/reviews/v2-audit-and-refactor-plan.md](docs/reviews/v2-audit-and-refactor-plan.md)。
 
-## 使用与学习
+## 技术栈
 
-- [用户操作指南](docs/guides/user-manual/README.md)：按业务角色快速上手，逐步学习五大模块、分析方法、接入配置和常见问题。
-- [开发者学习与维护指南](docs/learning/README.md)：以当前 v1.8/R8 为基线，从架构和源码链路学到排障、测试与修改；旧 M0–M5 章节保留为历史资料。
-- [文档总索引](docs/README.md)：需求、计划、契约、部署和验收记录。
+- **数据库（单库）**：PostgreSQL 17 + TimescaleDB（`timescale/timescaledb:latest-pg17`，14 张核心表 + 2 张 Hypertable + `metrics_hourly` / `metrics_daily` 连续聚合骨架）
+- **后端（`apps/server`）**：Python 3.12 · `uv` · FastAPI · Pydantic v2 · `pydantic-settings` · `orjson` · `uvicorn[standard]`（`--workers 1 --proxy-headers`）· SQLAlchemy 2.0 (async) · `psycopg[binary,pool]` · Alembic · PyJWT · `pwdlib[argon2]` · `ruff` · `pyright`
+- **前端（`apps/web`）**：Node 22 LTS · `pnpm 10` · TypeScript 5.8 · Vue 3.5 · Vite 6 · Vue Router 4 · Pinia · `@tanstack/vue-query` · Element Plus · Tailwind CSS v4 · ECharts (`<AppChart>`) · `openapi-typescript` + `openapi-fetch`
+- **三层测试**：
+  - `apps/server/tests/`：`pytest` + `pytest-asyncio` + `httpx`（真实 TimescaleDB 事务回滚）
+  - `tests/api_regression/`：`captainamari/xat@v0.7.1` 黑盒 HTTP 冒烟与契约回归（仅 `dev` 依赖）
+  - `e2e/`：单一 `playwright.config.ts` 覆盖 Chromium + Firefox + WebKit
 
-## 本地快速开始
-
-Apple Silicon Mac + Docker Desktop/Compose v2，使用可销毁测试环境：
+## 快速启动（2 容器栈）
 
 ```bash
-./scripts/dev doctor
-./scripts/dev bootstrap
-./scripts/dev up
-./scripts/dev smoke
-./scripts/dev status
+cp .env.example .env
+docker compose -f deploy/docker-compose.yml up -d --build --wait
+
+# 首次空库初始化平台管理员
+docker compose -f deploy/docker-compose.yml exec app \
+  python -m insight.cli create-admin \
+  --email admin@internal.local \
+  --password "ChangeMe123456!" \
+  --display-name "Platform Admin"
 ```
 
-- 管理后台：<http://127.0.0.1:4173>
-- 受控 demo：<http://127.0.0.1:4174>
-- 测试管理员：`admin@example.invalid` / `LocalAdmin-1234`
-- 测试 viewer：`viewer@example.invalid` / `LocalViewer-1234`
+浏览器访问 `http://127.0.0.1:8000` 即可登录。外层 HTTPS 反代配置示例见 [deploy/Caddyfile.example](deploy/Caddyfile.example)。
 
-完整命令、十二步走查、失败排查见 [v1.8 Mac 验收指南](docs/guides/v1.8-local-acceptance-macos.md)。`./scripts/dev down` 保留卷；`./scripts/dev reset --confirm-local-data-loss` 只用于已确认可删除的本地测试数据。不要对生产运行 reset、seed 或故障注入。
-
-## Ubuntu 22.04 生产部署
-
-按 [生产指南](docs/guides/production-ubuntu-22.04.md) 配置容量、独立密钥、管理员及 HTTPS，不使用测试 seed 或演示账户，不要求宿主 Node 26。
+## 本地开发
 
 ```bash
-sudo bash scripts/production init-secrets --confirm-create
-sudo bash scripts/production doctor
-sudo bash scripts/production deploy "r8-$(git rev-parse --short=12 HEAD)"
-sudo bash scripts/production bootstrap-admin
-sudo bash scripts/production verify
-```
+# 1. 启动单容器 TimescaleDB 开发库
+docker compose -f deploy/docker-compose.dev.yml up -d --wait
 
-已有密钥只迁移权限、不改值；已有数据卷保留，升级前按指南备份。R8 备份格式包含原始事件及长期重复操作证明，短引用不备份。目标 Docker/Compose 与 CI 的版本差异及未实测项目在结果中明确记录。
+# 2. 同步后端依赖并运行迁移
+cd apps/server
+uv sync --frozen
+uv run python -m insight.cli migrate
+uv run uvicorn insight.main:app --reload --port 8000
 
-## 产品和工程边界
-
-- 指标管理发布不可变运营/质量版本、受控公式、分数、绑定和血缘；正式分析页面复用同源读模型。
-- 工作流支持显式实例关联、并发、乱序、首个终态与近似超时；不使用业务敏感 ID。
-- 页面质量/运营分别保留安全复现上下文、真实分母、匿名兜底、时区/DST/会话及有效时长覆盖。
-- 设置收拢项目/成员/Origin、实际 SDK 接入、探针策略和受限外部凭证；第三方接口默认关闭，凭证仅一次明文。
-- 异常规则真实管理层/安全批准尚待完成，multi_ip 与 permission_denied 缺可信事实；保持关闭/不可计算，不以测试审批代替。
-- 旧功能采用、页面访问、运营概览和接入等入口已移除；历史验收记录保留在 docs，不作为当前操作说明。
-
-R6 朋友验收、R8 统一手工验收和 R7 真实业务批准仍须独立完成；不能因 CI 通过就宣布最终 Go。
-
-## 开发者自检
-
-不启动容器可以执行：
-
-```bash
+# 3. 安装前端依赖、同步 OpenAPI 类型并启动 Vite
+cd ../..
 pnpm install --frozen-lockfile
-pnpm check
-pnpm exec playwright install chromium webkit
-pnpm test:browser
+pnpm run web:gen-api
+pnpm run web:dev
 ```
 
-当前 v1.8 只提供“全部项目 → 项目概览、业务分析、页面分析、指标管理、设置”正式入口。旧页面路由与专用 API 已移除。
+## 自动化验证命令
 
 ```bash
-pnpm check
-pnpm test:r8:e2e
+# 后端静态检查与集成测试
+uv --project apps/server run ruff check apps/server/src apps/server/alembic apps/server/tests
+uv --project apps/server run pyright --project apps/server/pyproject.toml
+uv --project apps/server run pytest -v apps/server/tests
+
+# 前端 OpenAPI 一致性、Lint、类型检查与构建
+pnpm run web:gen-api && git diff --exit-code apps/web/src/api/schema.d.ts
+pnpm run web:lint && pnpm run web:typecheck && pnpm run web:build
+
+# 黑盒 HTTP 冒烟（需 2 容器栈已启动并初始化管理员）
+uv --project apps/server run xatrun tests/api_regression --tag smoke -c 2 --redact-http --junit-xml smoke.xml
+
+# 三浏览器 E2E
+pnpm run e2e
 ```
-
-完整回归由 `.github/workflows/v1-8-r8.yml` 执行 R1–R7、真实 SDK/存储、双浏览器、性能、隐私、负载与故障恢复；Ubuntu 22.04 生产 Compose 独立验证。执行方法见 [v1.8 最终 Mac 验收](docs/guides/v1.8-local-acceptance-macos.md) 和 [Ubuntu 生产指南](docs/guides/production-ubuntu-22.04.md)。当前工程/自动化/手工验收/业务批准分别见 [R8 results](docs/progress/v1.8-r8-results.md)。Linux CI 不能替代目标 Mac、目标服务器或真实规则批准。
-
-## 目录与维护入口
-
-`apps/` 是 API、consumer、管理端和实验室；`packages/` 是契约、SDK、存储和领域实现；`infra/` 是 Compose/Docker/代理；`scripts/` 保留公开部署与恢复命令；`tools/` 是工程验证和 SourceMap CLI；`tests/config/` 统一阶段浏览器配置，默认 SDK 浏览器配置仍在根目录；`docs/` 按需求、计划、ADR、指南、学习与历史结果分组。
-
-D7 清理依据和兼容保留项见 [清理记录](docs/progress/runtime-diagnostics-d7-cleanup.md)。
-
-D7完整验收与发布准备见[当前执行指南](docs/guides/runtime-diagnostics-d7.md)和[仓库清理记录](docs/progress/runtime-diagnostics-d7-cleanup.md)。同一运行代码的自动化工程验收已完成；Jesse手工验收和生产发布批准仍待确认。

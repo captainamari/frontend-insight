@@ -1,0 +1,23 @@
+# External HTTPS reverse proxy example for Frontend Insight v2.0.
+# Replace insight.internal.example.com with your real domain.
+insight.internal.example.com {
+    encode zstd gzip
+
+    # Allow multipart SourceMap uploads up to 20 MiB (plus form overhead).
+    request_body {
+        max_size 25MB
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+    }
+
+    log {
+        output file /var/log/caddy/frontend-insight-access.log {
+            roll_size 50mb
+            roll_keep 5
+        }
+        format json
+    }
+}

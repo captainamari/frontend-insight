@@ -1,0 +1,14 @@
+{
+  "name": "@frontend-insight/e2e",
+  "version": "2.0.0-p0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0",
+    "typescript": "~5.8.2"
+  }
+}

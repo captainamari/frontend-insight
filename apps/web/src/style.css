@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  --el-color-primary: #0f766e;
+  --el-color-primary-light-3: #2d9a91;
+  --el-color-primary-light-5: #5cb5ad;
+  --el-color-primary-light-7: #96d2cc;
+  --el-color-primary-light-8: #b9e2de;
+  --el-color-primary-light-9: #e6f4f2;
+  --el-color-primary-dark-2: #0b5d56;
+  --el-border-radius-base: 8px;
+  --el-font-family:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  margin: 0;
+  font-family: var(--el-font-family);
+}
+
+.fi-surface {
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}

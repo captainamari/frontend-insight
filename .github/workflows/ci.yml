@@ -1,0 +1,201 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "v2-*"
+      - "v2/**"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Hygiene & 400-Line Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce <= 400 lines per source file and forbidden patterns
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          errors = []
+          root = pathlib.Path(".")
+          skip_dirs = {".git", "node_modules", ".venv", "dist", "playwright-report", "test-results"}
+
+          for path in root.rglob("*"):
+              if any(part in skip_dirs for part in path.parts) or not path.is_file():
+                  continue
+              if path.suffix in {".py", ".ts", ".vue"} and path.name != "schema.d.ts":
+                  lines = path.read_text(encoding="utf-8").splitlines()
+                  if len(lines) > 400:
+                      errors.append(f"{path}: {len(lines)} lines (> 400 limit)")
+              if path.suffix == ".vue":
+                  text = path.read_text(encoding="utf-8")
+                  if "v-html" in text:
+                      errors.append(f"{path}: forbidden v-html detected")
+                  if re.search(r"<table\b", text):
+                      errors.append(f"{path}: forbidden bare <table> detected")
+                  if re.search(r"<dialog\b", text):
+                      errors.append(f"{path}: forbidden bare <dialog> detected")
+              if path.suffix in {".css", ".vue"} and "min-width: 1080px" in path.read_text(encoding="utf-8"):
+                  errors.append(f"{path}: forbidden min-width: 1080px detected")
+
+          dockerfile = (root / "deploy/Dockerfile").read_text(encoding="utf-8")
+          if "alpine" in dockerfile.lower():
+              errors.append("deploy/Dockerfile: Alpine base image is forbidden")
+
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("Hygiene checks passed.")
+          PY
+
+  backend:
+    name: Backend (ruff, pyright, pytest, --no-dev)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_DB: frontend_insight
+          POSTGRES_USER: insight
+          POSTGRES_PASSWORD: ci-test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U insight -d frontend_insight"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "apps/server/uv.lock"
+      - name: Install Python 3.12 and sync dependencies
+        working-directory: apps/server
+        run: |
+          uv python install 3.12
+          uv sync --frozen
+      - name: Ruff lint & format check
+        working-directory: apps/server
+        run: |
+          uv run ruff check src alembic tests
+          uv run ruff format --check src alembic tests
+      - name: Pyright static type check
+        working-directory: apps/server
+        run: uv run pyright
+      - name: Pytest against real TimescaleDB PG17
+        working-directory: apps/server
+        env:
+          DATABASE_URL: postgresql+psycopg://insight:ci-test-password@127.0.0.1:5432/frontend_insight
+          TEST_DATABASE_URL: postgresql+psycopg://insight:ci-test-password@127.0.0.1:5432/frontend_insight
+        run: uv run pytest -v
+      - name: Verify production --no-dev virtualenv excludes pytest and xat
+        working-directory: apps/server
+        run: |
+          UV_PROJECT_ENVIRONMENT=.venv-prod uv sync --frozen --no-dev
+          .venv-prod/bin/python -c "import importlib.util, sys; bad = [m for m in ('pytest', 'xat') if importlib.util.find_spec(m)]; sys.exit(f'Found dev deps in prod venv: {bad}') if bad else print('Prod venv clean')"
+          rm -rf .venv-prod
+
+  frontend:
+    name: Frontend (OpenAPI diff, eslint, vue-tsc, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "apps/server/uv.lock"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Sync backend for OpenAPI export
+        working-directory: apps/server
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-dev
+      - name: Install pnpm workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check OpenAPI TypeScript schema is up to date
+        run: |
+          pnpm run web:gen-api
+          git diff --exit-code apps/web/src/api/schema.d.ts
+      - name: Lint, typecheck, and build web app
+        run: |
+          pnpm run web:lint
+          pnpm run web:typecheck
+          pnpm run web:build
+
+  smoke-and-e2e:
+    name: Compose Stack + xat Smoke + Playwright (3 Browsers)
+    needs: [hygiene, backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "apps/server/uv.lock"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install Python dev tooling (xat) & pnpm workspace
+        run: |
+          uv --project apps/server python install 3.12
+          uv --project apps/server sync --frozen
+          pnpm install --frozen-lockfile
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Playwright browsers (Chromium, Firefox, WebKit)
+        run: pnpm --filter @frontend-insight/e2e exec playwright install --with-deps chromium firefox webkit
+      - name: Build and start 2-container Docker Compose stack
+        env:
+          POSTGRES_PASSWORD: ci-compose-password
+          AUTH_SECRET_KEY: ci-compose-secret-key-with-at-least-32-chars
+        run: |
+          docker compose -f deploy/docker-compose.yml up -d --build --wait
+          docker compose -f deploy/docker-compose.yml exec -T app python -c "import importlib.util, sys; bad = [m for m in ('pytest', 'xat') if importlib.util.find_spec(m)]; sys.exit(f'Dev deps leaked into image: {bad}') if bad else print('Runtime image verified clean')"
+          docker compose -f deploy/docker-compose.yml exec -T app python -m insight.cli create-admin --email admin@internal.local --password AdminPassword123! --display-name "CI Admin"
+      - name: Run xat black-box HTTP smoke suite
+        env:
+          INSIGHT_BASE_URL: http://127.0.0.1:8000
+          INSIGHT_ADMIN_EMAIL: admin@internal.local
+          INSIGHT_ADMIN_PASSWORD: AdminPassword123!
+        run: |
+          uv --project apps/server run xatrun tests/api_regression --tag smoke -c 2 --redact-http --junit-xml smoke.xml
+      - name: Run Playwright E2E across Chromium, Firefox, and WebKit
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8000
+          INSIGHT_ADMIN_EMAIL: admin@internal.local
+          INSIGHT_ADMIN_PASSWORD: AdminPassword123!
+        run: pnpm run e2e
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-ci-reports
+          path: |
+            smoke.xml
+            playwright-report
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose -f deploy/docker-compose.yml down -v

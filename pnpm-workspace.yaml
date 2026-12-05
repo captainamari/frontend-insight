@@ -1,11 +1,4 @@
 packages:
-  - apps/*
-  - packages/*
-  - spikes/*
-
-allowBuilds:
-  esbuild: true
-  vue-demi: true
-
-preferWorkspacePackages: true
-saveWorkspaceProtocol: rolling
+  - "apps/web"
+  - "packages/*"
+  - "e2e"
